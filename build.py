@@ -21,67 +21,89 @@ env.globals['site_name'] = SITE_NAME
 class ArticleError(Exception):
     """Erro em um arquivo de artigo (front matter ausente ou malformado)."""
 
-def load_article(path_md):
-    """ Carrega e valida um .md e retorna metadata e corpo em markdown """
+def parse_frontmatter(text):
+    """ Valida o conteúdo e retorna o meta e o body. """
+    if not text.startswith('---'):
+        raise ArticleError('Front matter ausente')
+
+    blocks = text.split('---', 2)
+    if len(blocks) < 3:
+        raise ArticleError('Front matter incompleto')
+
     metadata = {}
-    content = path_md
-    text = content.read_text(encoding='utf-8')
+    for line in blocks[1].strip().splitlines():
+        if ':' not in line:
+            raise ArticleError('Linha inválida no front matter')
 
-    if text.startswith('---'):
-        blocks = text.split('---', 2)
-        if len(blocks) < 3:
-            raise ArticleError(f'{path_md}: front matter não fechado')
+        key, _, value = line.partition(':')
+        metadata[key.strip()] = value.strip()
 
-        frontmatter = blocks[1].strip()
-        for line in frontmatter.splitlines():
-            if ":" not in line:
-                raise ArticleError(f'{path_md}: linha inválida no front matter: {line!r}')
+    return metadata, blocks[2].strip()
 
-            key, _, value = line.partition(':')
-            metadata[key.strip()] = value.strip()
+# Lê um .md e retorna um meta, body
+def load_article(path_md):
+    text = path_md.read_text(encoding='utf-8')
+    try:
+        meta, body = parse_frontmatter(text)
+    except ArticleError as error:
+        raise ArticleError(f'{path_md}: {error}') from error
 
-        if not metadata.get('title'):
-            raise ArticleError(f"{path_md}: 'title' ausente no front matter")
+    if not meta.get('title'):
+        raise ArticleError(f"{path_md}: 'title' ausente no front matter")
 
-        return metadata, blocks[2].strip()
-    else:
-        raise ArticleError(f'{path_md}: front matter ausente')
+    return {**meta, 'body': body}
 
-def render_article(meta, html):
-    tpl_article = env.get_template('article.html')
-
-    article = {**meta, 'html': html}
-
-    return tpl_article.render(article=article)
-
-def build_all(dev=False):
-    if not dev and OUTPUT_DIR.exists():
-        shutil.rmtree(OUTPUT_DIR)
-
+def convert_article():
     articles = []
     for path_md in CONTENT_DIR.rglob('*.md'):
         try:
-            meta, body = load_article(path_md)
+            article = load_article(path_md)
         except ArticleError as error:
-
-        # Um artigo malformado não deve derrubar o build inteiro:
-        # avisa e segue para o próximo.
-
             print(f'AVISO: {error} - arquivo ignorado')
             continue
 
-        html = markdown.markdown(body, extensions=['fenced_code', 'tables'])
-        html_final = render_article(meta, html)
-        write_file(path_md,html_final)
+        article['html'] = markdown.markdown(
+            article['body'], extensions=['fenced_code', 'tables']
+        )
 
-        articles.append({**meta, 'url': f'{BASE_URL}/{path_md.parent.name}/{path_md.stem}.html'})
+        article['categoria'] = path_md.parent.name
+        article['slug'] = path_md.stem
+        article['url'] = f"{BASE_URL}/{article['categoria']}/{article['slug']}.html"
+        article.append(article)
+    return article
 
-    tpl_index = env.get_template('index.html')
-    index_html = tpl_index.render(articles=articles)
-    (OUTPUT_DIR / 'index.html').write_text(index_html, encoding='utf-8')
-    
-    shutil.copy(STATIC_DIR / 'style.css', OUTPUT_DIR / 'style.css')
 
+# Prenche o template article.html
+def render_article(article):
+    tpl_article = env.get_template('article.html')
+    return tpl_article.render(article=article)
+
+# limpa o diretório /docs
+def clean_output():
+    if OUTPUT_DIR.is_dir():
+        shutil.rmtree(OUTPUT_DIR)
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+def build_all(dev=False):
+    if not dev:
+        clean_output()
+
+    for path_md in CONTENT_DIR.rglob('*.md'):
+        try:
+            articles = load_article(path_md)
+            html = render_article(articles)
+            write_file(path_md, html)
+
+            tpl_index = env.get_template('index.html')
+            index_html = tpl_index.render(articles=articles)
+            (OUTPUT_DIR / 'index.html').write_text(index_html, encoding='utf-8')
+
+            shutil.copy(STATIC_DIR / 'style.css', OUTPUT_DIR / 'style.css')
+        except ArticleError as error:
+            raise ArticleError(f'{path_md}: {error}') from error
+
+# escreve o html no destino
 def write_file(path_md, html_final):
     path_public = OUTPUT_DIR / path_md.parent.name / f'{path_md.stem}.html'
     path_public.parent.mkdir(parents=True, exist_ok=True)
